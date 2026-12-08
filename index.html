@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MailShield: Email Threat Analyzer</title>
+<meta name="claude:search" content="A student demo of an email threat detection and forensics tool. Paste an email to get a risk score, evidence, indicators, a link graph, question answers and a report. Phishing analyzer dashboard.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#eef1f6;--card:#fff;--ink:#15233b;--mute:#566580;--line:#cfd7e4;--acc:#2447c9;--bad:#b3261e;--warn:#8a5a00;--ok:#176b45;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f1728;--card:#18233a;--ink:#e8edf7;--mute:#a3b1cb;--line:#2e3c5a;--acc:#8ea6ff;--bad:#ff8a80;--warn:#f0bd5c;--ok:#6fd3a2;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f1728;--card:#18233a;--ink:#e8edf7;--mute:#a3b1cb;--line:#2e3c5a;--acc:#8ea6ff;--bad:#ff8a80;--warn:#f0bd5c;--ok:#6fd3a2;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:linear-gradient(135deg,#86a6dc,#76b8b0,#a999d1) fixed;color:var(--ink);font:15px/1.55 system-ui,sans-serif}
+main{max-width:900px;margin:auto;padding:20px 16px}
+h1{font:700 32px/1.15 Georgia,serif;margin:8px 0}h2{font:700 20px Georgia,serif;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin:14px 0}
+button{font:inherit;background:var(--acc);color:var(--card);border:0;border-radius:6px;padding:9px 14px;cursor:pointer;margin:4px 4px 4px 0}
+nav button{background:transparent;color:var(--acc);border:1px solid var(--line)}
+nav button[aria-pressed=true]{background:var(--acc);color:var(--card)}
+textarea,input{width:100%;font:13px/1.5 ui-monospace,monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:10px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+li{margin:6px 0;overflow-wrap:anywhere}
+#score{font:700 56px Georgia,serif}
+meter{width:100%;height:18px}
+dialog{background:var(--card);color:var(--ink);border:2px solid var(--acc);border-radius:12px;max-width:420px;width:92%}
+dialog::backdrop{background:#0009}
+svg{width:100%;height:auto}svg text{fill:var(--ink);font-size:11px}
+[hidden]{display:none!important}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) body{background:linear-gradient(135deg,#2c4270,#245a5c,#4a3b70) fixed}}
+:root[data-theme=dark] body{background:linear-gradient(135deg,#2c4270,#245a5c,#4a3b70) fixed}
+@media print{nav,button,#in,header{display:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>MailShield</h1>
+<p>Check a suspicious email and see the evidence behind its risk score. Evidence comes first, interpretation second.</p>
+</header>
+<section id="in">
+<h2>Email to investigate</h2>
+<p>Paste the raw message with its headers (in Gmail: ⋮ then “Show original”), upload an .eml file, or load a sample.</p>
+<textarea id="raw" rows="9" aria-label="Raw email"></textarea>
+<input type="file" id="file" accept=".eml,.txt" aria-label="Upload email file">
+<button id="phish">Load phishing sample</button><button id="safe">Load safe sample</button><button id="run">Analyze email</button><button id="help">How it works</button>
+</section>
+<nav id="nav" aria-label="Results" hidden></nav>
+<div id="out" aria-live="polite"></div>
+</main>
+<dialog id="pop"><h2 id="pt"></h2><div id="pb"></div><form method="dialog"><button>Close</button></form></dialog>
+<script>
+const $=i=>document.getElementById(i);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const list=a=>a.length?'<ul>'+a.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'<p>No data found in this email.</p>';
+function popup(t,h){$('pt').textContent=t;$('pb').innerHTML=h;if(!$('pop').open)$('pop').showModal()}
+const how='<ol><li>Ingest the email</li><li>Extract headers, links, IPs and attachments</li><li>Detect threats using fixed rules</li><li>Correlate indicators in a graph</li><li>Explain the findings</li><li>Report with a SHA-256 checksum</li></ol><p>This demo runs in your browser. It does not connect to Gmail or threat databases. IP location lookups send the IP address to ipwho.is.</p>';
+
+const PHISH=`From: "SecureBank Support" <alert@securebank-verify.example>
+Reply-To: collect@mailbox-drop.example
+To: student@college.example
+Subject: URGENT: Your account will be suspended
+Date: Mon, 07 Dec 2026 09:12:00 +0530
+Received: from unknown (203.0.113.45) by mx.college.example
+Authentication-Results: mx.college.example; spf=fail; dkim=none; dmarc=fail
+Content-Disposition: attachment; filename="statement.pdf.exe"
+
+Dear customer, verify your password immediately within 24 hours:
+http://198.51.100.7/login`;
+const SAFE=`From: Library <library@college.example>
+To: student@college.example
+Subject: Library timings for exam week
+Received: from mail.college.example (192.0.2.10) by mx.college.example
+Authentication-Results: mx.college.example; spf=pass; dkim=pass; dmarc=pass
+
+The library stays open until 10 pm. Details: https://college.example/library`;
+
+let R;
+async function analyze(raw){
+ const cut=raw.search(/\r?\n\r?\n/),head=(cut<0?raw:raw.slice(0,cut)).replace(/\r?\n[ \t]+/g,' ');
+ const h=n=>(head.match(new RegExp('^'+n+':\\s*(.*)$','im'))||[])[1]||'';
+ const uniq=a=>[...new Set(a||[])];
+ const dom=s=>(s.match(/@([\w.-]+)/)||[])[1]?.toLowerCase()||'';
+ const urls=uniq(raw.match(/https?:\/\/[^\s"'<>)]+/gi));
+ const ips=uniq(raw.match(/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g));
+ const files=uniq([...raw.matchAll(/filename="?([^"\r\n;]+)/gi)].map(m=>m[1]));
+ const from=dom(h('From')),reply=dom(h('Reply-To'));
+ const domains=uniq([from,reply,...urls.map(u=>{try{return new URL(u).hostname}catch{return''}})].filter(Boolean));
+ const auth=head.match(/\b(spf|dkim|dmarc)=\w+/gi)||[];
+ const signals=[];const add=(p,t)=>signals.push({p,t});
+ auth.forEach(a=>{if(/=(fail|softfail)/i.test(a))add(15,'Authentication failed: '+a)});
+ if(from&&reply&&from!==reply)add(15,'Reply-To domain ('+reply+') differs from sender ('+from+')');
+ if(urls.some(u=>/\/\/\d+\.\d+\.\d+\.\d+/.test(u)))add(20,'A link uses a bare IP address instead of a domain name');
+ if(urls.some(u=>/^http:/i.test(u)))add(5,'A link is not encrypted (http)');
+ if(urls.some(u=>/\/\/(bit\.ly|tinyurl\.com|t\.co|goo\.gl)\//i.test(u)))add(10,'A shortened link hides its destination');
+ if(/urgent|immediately|suspended|within 24 hours|act now/i.test(raw))add(10,'Pressure or urgency wording');
+ if(/password|\botp\b|\bpin\b|verify your|login/i.test(raw))add(10,'Asks about sign-in details or verification');
+ if(files.some(f=>/\.(exe|scr|js|vbs|bat|iso|docm|xlsm)$/i.test(f)))add(25,'Risky attachment type');
+ const score=Math.min(100,signals.reduce((s,x)=>s+x.p,0));
+ const level=score>=70?'High':score>=35?'Medium':'Low';
+ let hash='Not available in this browser';
+ try{hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw)))].map(b=>b.toString(16).padStart(2,'0')).join('')}catch{}
+ return{subject:h('Subject'),from:h('From'),to:h('To'),date:h('Date'),hops:head.match(/^Received:.*$/gim)||[],auth,urls,ips,domains,files,signals,score,level,hash}
+}
+
+const advice=()=>R.level==='Low'?'No strong warning signs matched. This does not prove the email is safe.':'Do not click links, open attachments or reply. Report it to your IT team. If you already entered a password, change it now.';
+const report=()=>['MailShield incident report','Generated: '+new Date().toLocaleString(),'Subject: '+R.subject,'From: '+R.from,'Date: '+R.date,`Risk: ${R.score}/100 (${R.level})`,'','Evidence:',...R.signals.map(s=>`- ${s.t} (+${s.p})`),'','Links: '+R.urls.join(', '),'IPs: '+R.ips.join(', '),'Attachments: '+R.files.join(', '),'Locations: '+(Object.entries(R.geo||{}).map(x=>x.join(' = ')).join('; ')||'not looked up'),'','Action: '+advice(),'SHA-256: '+R.hash].join('\n');
+
+function graph(){
+ const n=[...R.domains,...R.ips.filter(i=>!R.domains.includes(i)),...R.files].slice(0,10);
+ if(!n.length)return'<p>No indicators to connect.</p>';
+ return'<svg viewBox="0 0 400 320" role="img" aria-label="Indicator graph">'+n.map((v,i)=>{const a=i/n.length*6.283,x=200+130*Math.cos(a),y=160+120*Math.sin(a);return`<line x1="200" y1="160" x2="${x}" y2="${y}" stroke="var(--line)"/><circle cx="${x}" cy="${y}" r="8" fill="var(--acc)"/><text x="${x}" y="${y+22}" text-anchor="middle">${esc(v.slice(0,24))}</text>`}).join('')+'<circle cx="200" cy="160" r="22" fill="var(--bad)"/><text x="200" y="196" text-anchor="middle">This email</text></svg>'
+}
+
+const tabs={
+ 'Threat score':()=>`<div id="score" style="color:var(--${R.level==='High'?'bad':R.level==='Medium'?'warn':'ok'})">${R.score}/100</div><meter min="0" max="100" value="${R.score}"></meter><p><b>${R.level} risk.</b> ${advice()}</p>${list(R.signals.map(s=>s.t+' (+'+s.p+')'))}`,
+ 'Forensics':()=>'<h2>Message</h2>'+list(['Subject: '+R.subject,'From: '+R.from,'To: '+R.to,'Date: '+R.date])+'<h2>Authentication</h2>'+list(R.auth)+'<h2>Received hops</h2>'+list(R.hops),
+ 'Indicators':()=>'<h2>Links</h2>'+list(R.urls)+'<h2>Domains</h2>'+list(R.domains)+'<h2>IP addresses</h2>'+list(R.ips)+'<h2>Attachments</h2>'+list(R.files)+'<p>Reputation and WHOIS lookups: no data. They need a backend with API keys.</p>',
+ 'Geolocation':()=>'<p>Locations are approximate. They show where a server is registered, not where a person is.</p><input id="ip" aria-label="IP address" placeholder="Type a public IP, for example 8.8.8.8"><button data-ip="">Locate typed IP</button>'+R.ips.map(i=>`<button data-ip="${esc(i)}">Locate ${esc(i)}</button>`).join('')+'<div id="geo"></div>',
+ 'Graph':graph,
+ 'Assistant':()=>'<p>Answers are built from the rules and evidence above, not from an AI model.</p>'+['Why this score?','What should I do?','Who sent it?'].map(q=>`<button data-q="${q}">${q}</button>`).join('')+'<div id="ans"></div>',
+ 'Report':()=>`<pre>${esc(report())}</pre><button id="copy">Copy report</button>`
+};
+function show(name){
+ $('nav').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.textContent===name));
+ $('out').innerHTML='<section><h2>'+name+'</h2>'+tabs[name]()+'</section>'
+}
+const DEMO={'203.0.113.45':[55.75,37.62,'Moscow, Russia'],'198.51.100.7':[6.52,3.38,'Lagos, Nigeria'],'192.0.2.10':[23.26,77.41,'Bhopal, India']};
+async function locate(ip){
+ const box=$('geo'),say=t=>box.innerHTML='<p>'+esc(t)+'</p>';
+ if(!/^[0-9a-f.:]{3,45}$/i.test(ip))return say('Enter a valid IP address.');
+ if(/^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip))return say('This is a private network address, so it has no public location.');
+ let la,lo,place,note;
+ if(DEMO[ip]){[la,lo,place]=DEMO[ip];note='Made-up demo location: this sample IP is reserved for examples.'}
+ else{say('Looking up…');try{const d=await(await fetch('https://ipwho.is/'+ip)).json();if(!d.success)return say('No location found for this IP.');la=d.latitude;lo=d.longitude;place=[d.city,d.region,d.country].filter(Boolean).join(', ');note='Source: ipwho.is. Network: AS'+(d.connection?.asn??'?')+' '+(d.connection?.isp??'')}catch{return say('Live lookup is blocked or offline. Download the HTML file and open it in your browser.')}}
+ (R.geo||={})[ip]=place+' ('+(DEMO[ip]?'demo':'ipwho.is')+')';
+ const x=+lo+180,y=90-la;
+ let g='';for(let i=0;i<=360;i+=30)g+=`<path d="M${i} 0V180" stroke="var(--line)" stroke-width=".5"/>`;for(let i=0;i<=180;i+=30)g+=`<path d="M0 ${i}H360" stroke="var(--line)" stroke-width=".5"/>`;
+ box.innerHTML=`<p><b>${esc(ip)}: ${esc(place)}</b><br>Latitude ${+la}, longitude ${+lo}<br>${esc(note)}</p><svg viewBox="0 0 360 180" role="img" aria-label="Position on a world coordinate grid">${g}<circle cx="${x}" cy="${y}" r="4" fill="var(--bad)"/></svg><p><a style="color:var(--acc)" target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${+la}&mlon=${+lo}#map=5/${+la}/${+lo}">Open on a real map</a></p>`
+}
+$('out').onclick=e=>{
+ if(e.target.dataset.ip!==undefined)locate(e.target.dataset.ip||$('ip').value.trim());
+ const q=e.target.dataset.q;
+ if(q)$('ans').innerHTML=q==='Why this score?'?list(R.signals.map(s=>s.t)):q==='What should I do?'?'<p>'+advice()+'</p>':list(['Claimed sender: '+R.from,'Headers can be forged, so this alone does not identify the real sender.']);
+ if(e.target.id==='copy')(navigator.clipboard?navigator.clipboard.writeText(report()):Promise.reject()).then(()=>popup('Report copied','<p>Paste it into your project document.</p>'),()=>popup('Copy did not work','<p>Select the report text and copy it manually.</p>'))
+};
+Object.keys(tabs).forEach(t=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>show(t);$('nav').append(b)});
+$('run').onclick=async()=>{
+ const raw=$('raw').value.trim();
+ if(!raw)return popup('Nothing to analyze','<p>Paste an email or load a sample first.</p>');
+ R=await analyze(raw);$('nav').hidden=false;show('Threat score');
+ popup(R.level+' risk: '+R.score+'/100','<p>'+advice()+'</p>'+list(R.signals.map(s=>s.t)))
+};
+const load=t=>{$('raw').value=t;$('nav').hidden=true;$('out').innerHTML=''};
+$('phish').onclick=()=>load(PHISH);$('safe').onclick=()=>load(SAFE);
+$('file').onchange=e=>e.target.files[0]?.text().then(load);
+$('help').onclick=()=>popup('How MailShield works',how);
+popup('Welcome to MailShield',how);
+</script>
+</body>
+</html>
